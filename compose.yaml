@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment:
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments
+      POSTGRES_DB: payments
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments -d payments"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    ports: ["127.0.0.1:54329:5432"]
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+  rabbitmq:
+    image: rabbitmq:4-management-alpine@sha256:6d46b6db6905068152b2930d3301ec7a8ab5ed4b287e2c8f57f23c86a338cd5a
+    environment:
+      RABBITMQ_DEFAULT_USER: payments
+      RABBITMQ_DEFAULT_PASS: payments
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    ports: ["127.0.0.1:56729:5672", "127.0.0.1:15679:15672"]
+    volumes: ["rabbitmq_data:/var/lib/rabbitmq"]
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment: &environment
+      PAYMENTS_DATABASE_URL: postgresql+asyncpg://payments:payments@postgres:5432/payments
+      PAYMENTS_RABBIT_URL: amqp://payments:payments@rabbitmq:5672/
+      PAYMENTS_API_KEY: ${PAYMENTS_API_KEY:-development-only-key}
+      PAYMENTS_WEBHOOK_ALLOW_PRIVATE: ${PAYMENTS_WEBHOOK_ALLOW_PRIVATE:-false}
+    depends_on:
+      postgres: {condition: service_healthy}
+  api:
+    build: .
+    environment: *environment
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8000:8000"]
+  consumer:
+    build: .
+    command: ["python", "-m", "payments.worker"]
+    environment: *environment
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+  outbox:
+    build: .
+    command: ["python", "-m", "payments.outbox"]
+    environment: *environment
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+volumes:
+  postgres_data:
+  rabbitmq_data:
